@@ -83,6 +83,9 @@ on the slot itself and survive plan redrafts.
   Maths falls back to the Concept of the day company). `check_rules` then checks the issue (links, Startup Story
   fields, reported vs estimate, worked maths, concept + real case) and anything still missing is listed on the
   page as "Missing today" and in the run diagnostics. Never drop a section silently.
+- Only recent stories go in. News, Discover, Startup Story and Weekend Deep Dive take items published within the
+  slot's `freshness_hours` (48 when unset); the empty-section retry widens that to a week. Undated listing links
+  get their date from the article page, and anything still undated, older, or future-dated is dropped.
 - Links to originals open in a new tab (`target="_blank" rel="noopener"`).
 - Saving the three answers redrafts the plan and applies it, keeping fields the reader edited by hand.
 

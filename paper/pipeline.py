@@ -25,6 +25,12 @@ log = logging.getLogger(__name__)
 
 WPM = 220
 DEFAULT_USD_INR = 93.3
+# Recency: dated sections only take stories published within the slot's window (default 48 hours). A section that
+# comes back empty is retried with the fallback window (a week). Items with no readable date are dropped.
+DEFAULT_FRESH_HOURS = 48
+FALLBACK_FRESH_HOURS = 168
+FUTURE_SLACK_HOURS = 12  # tolerate publishers whose clocks or time zones run a little ahead
+MAX_DATE_LOOKUPS = 24  # undated listing links whose article pages we open to find a date
 
 STOP = set("a an the of to in on for and or with by at from as is are was were be after over amid into its it this that "
            "says said say new will may could after vs".split())
@@ -74,7 +80,14 @@ def hours_old(iso: str | None, now: datetime) -> float | None:
         d = datetime.fromisoformat(iso)
     except ValueError:
         return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
     return (now - d).total_seconds() / 3600
+
+
+def fresh_window(slot: dict) -> int:
+    """Hours a story may be old for this slot."""
+    return int(slot.get("freshness_hours") or DEFAULT_FRESH_HOURS)
 
 
 def runs_on(slot: dict, day: Date) -> bool:
@@ -99,6 +112,7 @@ class Run:
         self.now = now
         self.diag = {"llm": llm.name, "llm_error": llm.last_error, "sources": [], "steps": [], "validation": []}
         self.past = db.past_sources(days=30)
+        self._articles: dict[str, dict | None] = {}
 
     def step(self, msg: str):
         log.info(msg)
@@ -106,6 +120,42 @@ class Run:
 
     def warn(self, msg: str):
         self.diag["validation"].append(msg)
+
+    # ------------------------------------------------------------------ recency
+
+    def article(self, url: str) -> dict | None:
+        """Fetch an article page once per run (None if it can't be read)."""
+        if url not in self._articles:
+            try:
+                self._articles[url] = fetchers.fetch_article(url)
+            except fetchers.FetchError:
+                self._articles[url] = None
+        return self._articles[url]
+
+    def keep_recent(self, slot: dict, items: list[dict]) -> list[dict]:
+        """Keep only items published within the slot's window. Undated items (page listings) get their date from
+        the article page; anything still undated, too old, or dated in the future is dropped."""
+        window = fresh_window(slot)
+        undated = [it for it in items if not it.get("published_at") and it.get("url")][:MAX_DATE_LOOKUPS]
+        if undated:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for it, art in zip(undated, pool.map(lambda it: self.article(it["url"]), undated)):
+                    if art and art.get("published_at"):
+                        it["published_at"] = art["published_at"]
+        kept, old, nodate = [], 0, 0
+        for it in items:
+            age = hours_old(it.get("published_at"), self.now)
+            if age is None:
+                nodate += 1
+                continue
+            if age > window or age < -FUTURE_SLACK_HOURS:
+                old += 1
+                continue
+            it["age_hours"] = round(age, 1)
+            kept.append(it)
+        if old or nodate:
+            self.step(f"{slot['slot']}: dropped {old} older than {window}h and {nodate} without a date")
+        return kept
 
     # ------------------------------------------------------------------ fetch
 
@@ -159,18 +209,14 @@ class Run:
     # ------------------------------------------------------------------ filter & group
 
     def filter_group(self, slot: dict, items: list[dict], drop_trivial: bool = False) -> list[dict]:
-        fresh_h = slot.get("freshness_hours") or 0
         kept = []
         for it in items:
             if not it.get("title") or not it.get("url"):
                 continue
-            age = hours_old(it.get("published_at"), self.now)
-            it["age_hours"] = None if age is None else round(age, 1)
-            if fresh_h and age is not None and age > fresh_h:
-                continue
             if drop_trivial and any(w in it["title"].lower() for w in TRIVIAL_WORDS):
                 continue
             kept.append(it)
+        kept = self.keep_recent(slot, kept)
         # Merge duplicate coverage across sources.
         groups: list[dict] = []
         for it in kept:
@@ -272,15 +318,15 @@ class Run:
 
     def _enrich(self, picks):
         def one(p):
-            try:
-                art = fetchers.fetch_article(p["url"])
-                p["text"] = p.get("text") or art["text"]
-                p["published_at"] = p.get("published_at") or art["published_at"]
-                p["image"] = art.get("image")
-                if not p.get("summary"):
-                    p["summary"] = art["description"]
-            except fetchers.FetchError as e:
-                p.setdefault("fetch_note", str(e))
+            art = self.article(p["url"])
+            if not art:
+                p.setdefault("fetch_note", "Could not read the article page")
+                return
+            p["text"] = p.get("text") or art["text"]
+            p["published_at"] = p.get("published_at") or art["published_at"]
+            p["image"] = art.get("image")
+            if not p.get("summary"):
+                p["summary"] = art["description"]
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(one, picks))
 
@@ -406,7 +452,7 @@ class Run:
             if strict and not re.search(r"\$[\d.,]+\s?[KkMm]?|revenue|/month|/year", c.get("summary", "") + c["title"]):
                 continue
             cands.append(c)
-        return cands
+        return self.keep_recent(slot, cands)
 
     def case_study(self, slot: dict) -> dict:
         rot = self.next_rotation(slot)
@@ -448,17 +494,17 @@ class Run:
             except (LLMUnavailable, KeyError, ValueError) as e:
                 self.warn(f"AI selection failed for Startup Story: {e}")
         pick = pick or cands[0]
-        try:
-            art = fetchers.fetch_article(pick["url"])
-        except fetchers.FetchError as e:
-            self.warn(f"Could not read the case study page ({e}); using the listing blurb.")
-            art = {"text": pick.get("summary", ""), "published_at": None, "title": pick["title"], "image": None, "url": pick["url"]}
+        art = self.article(pick["url"])
+        if not art:
+            self.warn("Could not read the case study page; using the listing blurb.")
+            art = {"text": pick.get("summary", ""), "published_at": pick.get("published_at"), "title": pick["title"],
+                   "image": None, "url": pick["url"]}
         item = self._compose_case(slot, pick, art, rot)
         return {"items": [item], "rotation": rot}
 
     def _compose_case(self, slot, pick, art, rot):
         base = {"headline": re.sub(r"\s+[-|–]\s+Starter Story$", "", art.get("title") or pick["title"]), "publisher": pick.get("publisher") or "Case study", "url": pick["url"],
-                "published_at": art.get("published_at"), "rotation_business": rot["business"] if rot else "",
+                "published_at": art.get("published_at") or pick.get("published_at"), "rotation_business": rot["business"] if rot else "",
                 "lesson": rot["lesson"] if rot else "", "image": art.get("image"),
                 "original_minutes": max(1, round(words(art.get("text")) / WPM))}
         if self.llm.available:
@@ -632,6 +678,7 @@ class Run:
         raw = self.fetch_slot(slot)
         past_urls = {p["url"] for p in self.past}
         cands = [c for c in raw if c["url"] not in past_urls and urlparse(c["url"]).path.strip("/")]  # skip bare homepage links
+        cands = self.keep_recent(slot, cands)
         if not cands:
             return {"items": []}
         pick = cands[0]
@@ -786,7 +833,7 @@ def expected(slot: dict, R: "Run") -> bool:
 
 def relaxed(slot: dict) -> dict:
     s = dict(slot)
-    s["freshness_hours"] = max(72, int(slot.get("freshness_hours") or 24) * 3) if slot.get("freshness_hours") else 0
+    s["freshness_hours"] = max(fresh_window(slot), FALLBACK_FRESH_HOURS)
     s["selection_rule"] = (slot.get("selection_rule") or "") + " If nothing fits perfectly, take the closest useful match."
     return s
 

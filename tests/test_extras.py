@@ -99,14 +99,14 @@ def test_rules_keep_required_sections(app, monkeypatch):
     def fetch(self, m, u, src):
         if src["name"].startswith("Case studies"):
             return [fetchers.candidate(title="How We Run A Small Payroll Firm", publisher="Case studies",
-                                       url="https://cases.example.com/stories/payroll-firm", summary="Payroll for small firms.")]
+                                       url="https://cases.example.com/stories/small-firm-ops", summary="Payroll for small firms.")]
         return orig(self, m, u, src)
     monkeypatch.setattr(pipeline.Run, "_fetch_by_method", fetch)
     res = run(app)
     assert res["status"] == "published", res
     ed = db.get_edition("2026-11-21", 1)
     secs = {s["id"]: s for s in ed["content"]["sections"]}
-    assert secs["case"]["items"][0]["url"] == "https://cases.example.com/stories/payroll-firm"
+    assert secs["case"]["items"][0]["url"] == "https://cases.example.com/stories/small-firm-ops"
     assert secs["maths"]["items"]
     assert "Quiet" in [m["slot"] for m in ed["content"]["missing"]]
     assert any("Quiet came back empty" in w for w in res["warnings"])

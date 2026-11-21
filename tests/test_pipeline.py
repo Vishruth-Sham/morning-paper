@@ -46,7 +46,9 @@ def fake_items(method, url, src):
 
 
 def fake_article(url):
-    return {"url": url, "title": "A page", "published_at": "2020-07-31T00:00:00+00:00", "description": "Desc.",
+    # The payroll case study is years old; the bookkeeping one came out yesterday.
+    published = "2020-07-31T00:00:00+00:00" if "payroll" in url else iso(30)
+    return {"url": url, "title": "A page", "published_at": published, "description": "Desc.",
             "image": None, "text": "We charge $400 per month. We have 20 clients. Costs are mostly staff."}
 
 
@@ -101,7 +103,8 @@ def test_pipeline_publishes_and_is_idempotent(app):
     assert "Old story from last week about an election" not in titles  # stale filtered
     assert secs["explainer"]["items"][0]["url"] == "https://explainers.example.com/markets/tyres/"  # round-up skipped
     case = secs["case"]["items"][0]
-    assert case["published_at"].startswith("2020-07-31")
+    assert case["url"] == "https://cases.example.com/stories/bookkeeping-8k"  # the 2020 case study is too old
+    assert case["published_at"] == iso(30)
     ex = secs["maths"]["items"][0]
     assert ex["answer_value"] > 0
     assert secs["you-asked"]["items"][0]["question"].startswith("Why do states")
@@ -114,6 +117,23 @@ def test_pipeline_publishes_and_is_idempotent(app):
     again = run(app)
     assert again["status"] == "skipped"
     assert db.get_edition("2026-11-21", 1)["content"] == ed["content"]
+
+
+def test_recency_window(app):
+    R = pipeline.Run(app.config["DB"], app.config["DB"].get_profile(), app.config["DB"].current_plan(), "2026-11-21",
+                     LLM("none"), NOW)
+    R.article = lambda url: {"published_at": iso(10) if "has-date" in url else None}
+    items = [fetchers.candidate(title="Fresh", url="https://x.example.com/fresh", published_at=iso(20)),
+             fetchers.candidate(title="Three days old", url="https://x.example.com/old", published_at=iso(72)),
+             fetchers.candidate(title="Six years old", url="https://x.example.com/ancient", published_at="2019-10-18T00:00:00+00:00"),
+             fetchers.candidate(title="From the future", url="https://x.example.com/future", published_at=iso(-48)),
+             fetchers.candidate(title="Dated on its page", url="https://x.example.com/has-date"),
+             fetchers.candidate(title="No date anywhere", url="https://x.example.com/nothing")]
+    slot = {"slot": "Test", "freshness_hours": 0}
+    assert [i["title"] for i in R.keep_recent(slot, [dict(i) for i in items])] == ["Fresh", "Dated on its page"]
+    wider = pipeline.relaxed(slot)
+    assert wider["freshness_hours"] == pipeline.FALLBACK_FRESH_HOURS
+    assert [i["title"] for i in R.keep_recent(wider, [dict(i) for i in items])] == ["Fresh", "Three days old", "Dated on its page"]
 
 
 def test_failed_run_leaves_existing_issue(app, monkeypatch):
