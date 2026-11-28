@@ -45,6 +45,26 @@ CONSEQUENCE_WORDS = {
 }
 TRIVIAL_WORDS = ["cricket", "film", "actor", "actress", "celebrity", "murder", "arrested", "convocation", "festival",
                  "horoscope", "recipe", "photos", "watch:", "video", "quiz", "graphic memoir", "dancing"]
+# Sections with "exclude_ai": true drop anything that mentions these (title or summary, whole words only).
+AI_WORDS = ["ai", "a.i.", "artificial intelligence", "genai", "gen ai", "generative", "llm", "llms", "gpt", "chatgpt",
+            "openai", "anthropic", "claude", "gemini", "copilot", "deepseek", "mistral", "perplexity", "chatbot",
+            "chatbots", "machine learning", "deep learning", "neural", "agentic", "ai agent", "ai agents",
+            "large language model", "language model", "foundation model", "superintelligence", "agi", "nvidia",
+            "data center", "data centre", "transformer model", "prompt engineering", "vibe coding", "xai", "grok"]
+
+
+def excluded_by(slot: dict, it: dict) -> str | None:
+    """The word that rules this item out of the section, if any."""
+    words = list(slot.get("exclude_words") or [])
+    if slot.get("exclude_ai"):
+        words += AI_WORDS
+    if not words:
+        return None
+    text = " ".join([it.get("title") or "", (it.get("summary") or "")[:400]]).lower()
+    for w in words:
+        if re.search(r"(?<![a-z0-9])" + re.escape(w.lower()) + r"(?![a-z0-9])", text):
+            return w
+    return None
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -209,13 +229,18 @@ class Run:
     # ------------------------------------------------------------------ filter & group
 
     def filter_group(self, slot: dict, items: list[dict], drop_trivial: bool = False) -> list[dict]:
-        kept = []
+        kept, ruled_out = [], 0
         for it in items:
             if not it.get("title") or not it.get("url"):
                 continue
             if drop_trivial and any(w in it["title"].lower() for w in TRIVIAL_WORDS):
                 continue
+            if excluded_by(slot, it):
+                ruled_out += 1
+                continue
             kept.append(it)
+        if ruled_out:
+            self.step(f"{slot['slot']}: left out {ruled_out} on topics this section skips")
         kept = self.keep_recent(slot, kept)
         # Merge duplicate coverage across sources.
         groups: list[dict] = []
@@ -275,6 +300,8 @@ class Run:
             else:
                 scoring = (f"Reader's standing coverage: {self.profile['always_cover']}\n"
                            "Score consequence 1-10 (10 = changes things for hundreds of millions of people).\n")
+            if slot.get("exclude_ai"):
+                scoring += "Hard rule: nothing about AI in this section, not even as a side angle. Skip those.\n"
             prompt = (f"Section: {slot['section']} — {slot['slot']}\nPurpose: {slot['purpose']}\n"
                       f"Selection rule: {slot['selection_rule']}\n{scoring}"
                       f"Pick at most {limit} stories, fewer on a quiet day. Skip previously covered stories unless the new "

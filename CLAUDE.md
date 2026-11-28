@@ -86,6 +86,9 @@ on the slot itself and survive plan redrafts.
 - Only recent stories go in. News, Discover, Startup Story and Weekend Deep Dive take items published within the
   slot's `freshness_hours` (48 when unset); the empty-section retry widens that to a week. Undated listing links
   get their date from the article page, and anything still undated, older, or future-dated is dropped.
+- A news slot with `"exclude_ai": true` drops any candidate whose title or summary mentions AI (`AI_WORDS` in
+  pipeline.py, whole words only) and tells the writer to skip AI too; `exclude_words` adds custom words. Used by the
+  reader's non-AI startups/business section. Both settings live on the slot and survive plan redrafts.
 - Links to originals open in a new tab (`target="_blank" rel="noopener"`).
 - Saving the three answers redrafts the plan and applies it, keeping fields the reader edited by hand.
 

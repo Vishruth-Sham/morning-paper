@@ -136,6 +136,24 @@ def test_recency_window(app):
     assert [i["title"] for i in R.keep_recent(wider, [dict(i) for i in items])] == ["Fresh", "Three days old", "Dated on its page"]
 
 
+def test_no_ai_section_keeps_ai_out(app):
+    R = pipeline.Run(app.config["DB"], app.config["DB"].get_profile(), app.config["DB"].current_plan(), "2026-11-21",
+                     LLM("none"), NOW)
+    titles = ["Bakery chain opens its 100th store", "Swiggy lays off 340 amid AI-led restructuring",
+              "OpenAI raises again", "Sneaker brand doubles revenue", "Startup builds an LLM for lawyers",
+              "Retailer's Generative push", "Chain bets on aisle layout"]
+    items = [fetchers.candidate(title=t, url=f"https://x.example.com/{i}", published_at=iso(5), publisher="X")
+             for i, t in enumerate(titles)]
+    items[6]["summary"] = "The company says artificial intelligence picks the layout."
+    slot = {"id": "beyond-ai", "slot": "Beyond AI", "freshness_hours": 48, "exclude_ai": True}
+    kept = [i["title"] for i in R.filter_group(slot, [dict(i) for i in items])]
+    assert kept == ["Bakery chain opens its 100th store", "Sneaker brand doubles revenue"]
+    # "ai" only matches as a word, so words that merely contain it survive
+    assert pipeline.excluded_by(slot, {"title": "Mumbai retail gains; Dubai brand's chain expands"}) is None
+    # other sections are untouched
+    assert len(R.filter_group({"slot": "Other", "freshness_hours": 48}, [dict(i) for i in items])) == 7
+
+
 def test_failed_run_leaves_existing_issue(app, monkeypatch):
     db = app.config["DB"]
     assert run(app)["status"] == "published"
