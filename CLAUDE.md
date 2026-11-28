@@ -89,6 +89,8 @@ on the slot itself and survive plan redrafts.
 - A news slot with `"exclude_ai": true` drops any candidate whose title or summary mentions AI (`AI_WORDS` in
   pipeline.py, whole words only) and tells the writer to skip AI too; `exclude_words` adds custom words. Used by the
   reader's non-AI startups/business section. Both settings live on the slot and survive plan redrafts.
+  A news slot's `brief_style` (free text) is added to the writer's brief prompt as "Section style: ..."; the word
+  limit still applies. Used by Bets (early signals).
 - Links to originals open in a new tab (`target="_blank" rel="noopener"`).
 - Saving the three answers redrafts the plan and applies it, keeping fields the reader edited by hand.
 

@@ -373,8 +373,10 @@ class Run:
                      "a two-sentence brief. Sentence one: what happened. Sentence two: why it matters and who it affects")
             prompt = (f"Write a factual headline and {shape}. Hard limit: {words_limit} words per brief. Use only facts in the "
                       "provided text; if the text is thin, stay close to the headline and do not add details. "
-                      "For updates, start the headline with 'Update:'. who_it_affects: 3-8 words.\n\n"
-                      + json.dumps(docs, ensure_ascii=False))
+                      "For updates, start the headline with 'Update:'. who_it_affects: 3-8 words. ")
+            if slot.get("brief_style"):
+                prompt += f"Section style: {slot['brief_style']} "
+            prompt += "\n\n" + json.dumps(docs, ensure_ascii=False)
             try:
                 out = self.llm.json("You write concise, neutral, source-grounded news briefs.", prompt, schema)
                 by_id = {o["id"]: o for o in out["items"]}
